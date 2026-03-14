@@ -23,7 +23,7 @@ import { GroupJoinManager } from "./group-join.js";
 import { getAvailableTypes, getAllTypes, getDefaultAgentNames, getUserAgentNames, getAgentConfig, resolveType, registerAgents, BUILTIN_TOOL_NAMES } from "./agent-types.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { resolveModel, type ModelRegistry } from "./model-resolver.js";
-import { buildLiveActivity, waitForAgentCompletion } from "./agent-progress.js";
+import { buildLiveActivity, buildNestedAgentReport, waitForAgentCompletion } from "./agent-progress.js";
 import {
   AgentWidget,
   SPINNER,
@@ -703,13 +703,17 @@ Guidelines:
       let fgId: string | undefined;
 
       const streamUpdate = () => {
+        const activity = buildLiveActivity(
+          describeActivity(fgState.activeTools, fgState.responseText),
+          fgState.session?.messages ?? [],
+        );
         const details: AgentDetails = {
           ...detailBase,
           toolUses: fgState.toolUses,
           tokens: fgState.tokens,
           durationMs: Date.now() - startedAt,
           status: "running",
-          activity: describeActivity(fgState.activeTools, fgState.responseText),
+          activity,
           spinnerFrame: spinnerFrame % SPINNER.length,
         };
         onUpdate?.({
@@ -777,8 +781,10 @@ Guidelines:
       const durationMs = (record.completedAt ?? Date.now()) - record.startedAt;
       const statsParts = [`${record.toolUses} tool uses`];
       if (tokenText) statsParts.push(tokenText);
+      const nestedReport = buildNestedAgentReport(record.session?.messages ?? []);
       return textResult(
         `${fallbackNote}Agent completed in ${formatMs(durationMs)} (${statsParts.join(", ")})${getStatusNote(record.status)}.\n\n` +
+        (nestedReport ? `${nestedReport}\n\n` : "") +
         (record.result ?? "No output."),
         details,
       );
@@ -843,7 +849,8 @@ Guidelines:
         } else if (record.status === "error") {
           output += `Error: ${record.error}`;
         } else {
-          output += record.result ?? "No output.";
+          const nestedReport = buildNestedAgentReport(record.session?.messages ?? []);
+          output += (nestedReport ? `${nestedReport}\n\n` : "") + (record.result ?? "No output.");
         }
 
         if (params.verbose && record.session) {

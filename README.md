@@ -82,6 +82,10 @@ Individual agent results render Claude Code-style in the conversation:
 
 Completed results can be expanded (ctrl+o in pi) to show the full agent output inline.
 
+Nested delegation notes:
+- Foreground agent progress now includes nested child-agent status lines when the child session has already launched background agents or collected nested results.
+- Completed agent output now prepends a `Nested agents:` summary block derived from the child session conversation, even if the child agent's own final prose omitted some child details.
+
 ## Default Agent Types
 
 | Type | Tools | Model | Prompt Mode | Description |

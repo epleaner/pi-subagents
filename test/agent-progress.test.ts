@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildLiveActivity,
+  buildNestedAgentReport,
   collectNestedAgentSummaries,
   formatNestedAgentSummaryLines,
   waitForAgentCompletion,
@@ -74,6 +75,49 @@ describe("agent-progress", () => {
     expect(activity).toBe([
       "searching…",
       "↳ Worker — Implement retry banner (running)",
+    ].join("\n"));
+  });
+
+  it("builds a completed nested-agent report from child session messages", () => {
+    const report = buildNestedAgentReport([
+      {
+        role: "toolResult",
+        toolName: "Agent",
+        content: [{ type: "text", text: "Agent started in background.\nAgent ID: child-1\nType: Worker\nDescription: Implement retry banner" }],
+        details: {
+          agentId: "child-1",
+          displayName: "Worker",
+          description: "Implement retry banner",
+          status: "background",
+        },
+      },
+      {
+        role: "toolResult",
+        toolName: "Agent",
+        content: [{ type: "text", text: "Agent queued in background.\nAgent ID: child-2\nType: Reviewer\nDescription: Review retry banner" }],
+        details: {
+          agentId: "child-2",
+          displayName: "Reviewer",
+          description: "Review retry banner",
+          status: "queued",
+        },
+      },
+      {
+        role: "toolResult",
+        toolName: "get_subagent_result",
+        content: [{ type: "text", text: "Agent: child-1\nType: Worker | Status: completed | Tool uses: 3 | Duration: 12.0s\nDescription: Implement retry banner\n\nDone." }],
+      },
+      {
+        role: "toolResult",
+        toolName: "get_subagent_result",
+        content: [{ type: "text", text: "Agent: child-2\nType: Reviewer | Status: running | Tool uses: 1 | Duration: 5.0s\nDescription: Review retry banner\n\nStill working." }],
+      },
+    ]);
+
+    expect(report).toBe([
+      "Nested agents:",
+      "- Worker — Implement retry banner (completed · 3 tool uses · 12.0s)",
+      "- Reviewer — Review retry banner (running · 1 tool use · 5.0s)",
     ].join("\n"));
   });
 

@@ -54,7 +54,7 @@ export interface AgentActivity {
   toolUses: number;
   tokens: string;
   responseText: string;
-  session?: { getSessionStats(): { tokens: { total: number } } };
+  session?: { getSessionStats(): { tokens: { total: number } }; messages?: unknown[] };
 }
 
 /** Metadata attached to Agent tool results for custom rendering. */

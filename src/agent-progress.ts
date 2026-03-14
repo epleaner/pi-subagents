@@ -122,6 +122,12 @@ export function buildLiveActivity(baseActivity: string, messages: unknown[], max
   return nestedLines.length === 0 ? baseActivity : [baseActivity, ...nestedLines].join("\n");
 }
 
+export function buildNestedAgentReport(messages: unknown[], maxLines = 8): string {
+  const nestedLines = formatNestedAgentSummaryLines(collectNestedAgentSummaries(messages), maxLines)
+    .map((line) => line.replace(/^↳\s*/, "- "));
+  return nestedLines.length === 0 ? "" : ["Nested agents:", ...nestedLines].join("\n");
+}
+
 export async function waitForAgentCompletion(
   record: WaitableAgentRecord,
   signal: AbortSignal | undefined,

@@ -23,6 +23,7 @@ import { GroupJoinManager } from "./group-join.js";
 import { getAvailableTypes, getAllTypes, getDefaultAgentNames, getUserAgentNames, getAgentConfig, resolveType, registerAgents, BUILTIN_TOOL_NAMES } from "./agent-types.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { resolveModel, type ModelRegistry } from "./model-resolver.js";
+import { buildLiveActivity, waitForAgentCompletion } from "./agent-progress.js";
 import {
   AgentWidget,
   SPINNER,
@@ -806,46 +807,85 @@ Guidelines:
         }),
       ),
     }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, _ctx) => {
+    execute: async (_toolCallId, params, signal, onUpdate, _ctx) => {
       const record = manager.getRecord(params.agent_id);
       if (!record) {
         return textResult(`Agent not found: "${params.agent_id}". It may have been cleaned up.`);
       }
 
-      // Wait for completion if requested
-      if (params.wait && record.status === "running" && record.promise) {
-        await record.promise;
-      }
-
       const displayName = getDisplayName(record.type);
-      const duration = formatDuration(record.startedAt, record.completedAt);
-      const tokens = safeFormatTokens(record.session);
-      const toolStats = tokens ? `Tool uses: ${record.toolUses} | ${tokens}` : `Tool uses: ${record.toolUses}`;
+      const runningDetailBase = {
+        displayName,
+        description: record.description,
+        subagentType: record.type,
+        modelName: undefined,
+        tags: undefined,
+      };
 
-      let output =
-        `Agent: ${record.id}\n` +
-        `Type: ${displayName} | Status: ${record.status} | ${toolStats} | Duration: ${duration}\n` +
-        `Description: ${record.description}\n\n`;
+      const buildOutput = () => {
+        const duration = formatDuration(record.startedAt, record.completedAt);
+        const liveState = agentActivity.get(record.id);
+        const toolUses = liveState?.toolUses ?? record.toolUses;
+        const tokens = safeFormatTokens(liveState?.session ?? record.session);
+        const toolStats = tokens ? `Tool uses: ${toolUses} | ${tokens}` : `Tool uses: ${toolUses}`;
+        const liveActivity = buildLiveActivity(
+          describeActivity(liveState?.activeTools ?? new Map(), liveState?.responseText),
+          record.session?.messages ?? [],
+        );
 
-      if (record.status === "running") {
-        output += "Agent is still running. Use wait: true or check back later.";
-      } else if (record.status === "error") {
-        output += `Error: ${record.error}`;
-      } else {
-        output += record.result ?? "No output.";
+        let output =
+          `Agent: ${record.id}\n` +
+          `Type: ${displayName} | Status: ${record.status} | ${toolStats} | Duration: ${duration}\n` +
+          `Description: ${record.description}\n\n`;
+
+        if (record.status === "running" || record.status === "queued") {
+          output += `Live activity:\n${liveActivity}`;
+        } else if (record.status === "error") {
+          output += `Error: ${record.error}`;
+        } else {
+          output += record.result ?? "No output.";
+        }
+
+        if (params.verbose && record.session) {
+          const conversation = getAgentConversation(record.session);
+          if (conversation) {
+            output += `\n\n--- Agent Conversation ---\n${conversation}`;
+          }
+        }
+
+        return output;
+      };
+
+      const streamRunningUpdate = () => {
+        const liveState = agentActivity.get(record.id);
+        const details: AgentDetails = {
+          ...buildDetails(runningDetailBase, record, {
+            toolUses: liveState?.toolUses ?? record.toolUses,
+            tokens: safeFormatTokens(liveState?.session ?? record.session),
+            status: record.status === "queued" ? "running" : (record.status as AgentDetails["status"]),
+          }),
+          activity: buildLiveActivity(
+            describeActivity(liveState?.activeTools ?? new Map(), liveState?.responseText),
+            record.session?.messages ?? [],
+          ),
+        };
+
+        onUpdate?.({
+          content: [{ type: "text", text: buildOutput() }],
+          details: details as any,
+        });
+      };
+
+      if (params.wait && (record.status === "running" || record.status === "queued")) {
+        streamRunningUpdate();
+        await waitForAgentCompletion(record, signal, streamRunningUpdate);
       }
+
+      const output = buildOutput();
 
       // Mark result as consumed — suppresses the completion notification
       if (record.status !== "running" && record.status !== "queued") {
         record.resultConsumed = true;
-      }
-
-      // Verbose: include full conversation
-      if (params.verbose && record.session) {
-        const conversation = getAgentConversation(record.session);
-        if (conversation) {
-          output += `\n\n--- Agent Conversation ---\n${conversation}`;
-        }
       }
 
       return textResult(output);

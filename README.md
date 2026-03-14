@@ -190,6 +190,11 @@ Check status and retrieve results from a background agent.
 | `wait` | boolean | no | Wait for completion |
 | `verbose` | boolean | no | Include full conversation log |
 
+Behavior notes:
+- When the target agent is still running, the tool now returns a live activity block instead of the old generic "still running" message.
+- `wait: true` streams progress updates while polling, including any nested child-agent launches/results already visible in the target agent's conversation.
+- Wait polling is abort-aware, so cancelling the parent run no longer leaves `get_subagent_result` stuck in an uninterruptible wait.
+
 ### `steer_subagent`
 
 Send a steering message to a running agent. The message interrupts after the current tool execution.

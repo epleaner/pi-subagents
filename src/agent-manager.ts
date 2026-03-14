@@ -12,7 +12,8 @@ import type { Model } from "@mariozechner/pi-ai";
 import type { AgentSession } from "@mariozechner/pi-coding-agent";
 import { runAgent, resumeAgent, type ToolActivity } from "./agent-runner.js";
 import type { SubagentType, AgentRecord, ThinkingLevel, IsolationMode } from "./types.js";
-import { createWorktree, cleanupWorktree, pruneWorktrees, type WorktreeInfo } from "./worktree.js";
+import { getSharedAgentRecords } from "./shared-state.js";
+import { createWorktree, cleanupWorktree, pruneWorktrees } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -30,6 +31,7 @@ interface SpawnArgs {
 
 interface SpawnOptions {
   description: string;
+  parentAgentId?: string;
   model?: Model<any>;
   maxTurns?: number;
   isolated?: boolean;
@@ -47,7 +49,8 @@ interface SpawnOptions {
 }
 
 export class AgentManager {
-  private agents = new Map<string, AgentRecord>();
+  private agents = getSharedAgentRecords();
+  private ownedAgentIds = new Set<string>();
   private cleanupInterval: ReturnType<typeof setInterval>;
   private onComplete?: OnAgentComplete;
   private onStart?: OnAgentStart;
@@ -100,6 +103,7 @@ export class AgentManager {
       abortController,
     };
     this.agents.set(id, record);
+    this.ownedAgentIds.add(id);
 
     const args: SpawnArgs = { pi, ctx, type, prompt, options };
 
@@ -144,6 +148,7 @@ export class AgentManager {
       inheritContext: options.inheritContext,
       thinkingLevel: options.thinkingLevel,
       cwd: worktreeCwd,
+      agentId: record.id,
       signal: record.abortController!.signal,
       onToolActivity: (activity) => {
         if (activity.type === "end") record.toolUses++;
@@ -302,35 +307,41 @@ export class AgentManager {
 
   private cleanup() {
     const cutoff = Date.now() - 10 * 60_000;
-    for (const [id, record] of this.agents) {
+    for (const id of this.ownedAgentIds) {
+      const record = this.agents.get(id);
+      if (!record) {
+        this.ownedAgentIds.delete(id);
+        continue;
+      }
       if (record.status === "running" || record.status === "queued") continue;
       if ((record.completedAt ?? 0) >= cutoff) continue;
 
-      // Dispose and clear session so memory can be reclaimed
       if (record.session) {
         record.session.dispose();
         record.session = undefined;
       }
       this.agents.delete(id);
+      this.ownedAgentIds.delete(id);
     }
   }
 
-  /** Whether any agents are still running or queued. */
+  /** Whether any agents spawned by this manager are still running or queued. */
   hasRunning(): boolean {
-    return [...this.agents.values()].some(
-      r => r.status === "running" || r.status === "queued",
-    );
+    return [...this.ownedAgentIds].some((id) => {
+      const record = this.agents.get(id);
+      return record?.status === "running" || record?.status === "queued";
+    });
   }
 
-  /** Wait for all running and queued agents to complete (including queued ones). */
+  /** Wait for all running and queued agents spawned by this manager to complete. */
   async waitForAll(): Promise<void> {
-    // Loop because drainQueue respects the concurrency limit — as running
-    // agents finish they start queued ones, which need awaiting too.
     while (true) {
       this.drainQueue();
-      const pending = [...this.agents.values()]
-        .filter(r => r.status === "running" || r.status === "queued")
-        .map(r => r.promise)
+      const pending = [...this.ownedAgentIds]
+        .map((id) => this.agents.get(id))
+        .filter((record): record is AgentRecord => Boolean(record))
+        .filter((record) => record.status === "running" || record.status === "queued")
+        .map((record) => record.promise)
         .filter(Boolean);
       if (pending.length === 0) break;
       await Promise.allSettled(pending);
@@ -339,13 +350,13 @@ export class AgentManager {
 
   dispose() {
     clearInterval(this.cleanupInterval);
-    // Clear queue
     this.queue = [];
-    for (const record of this.agents.values()) {
-      record.session?.dispose();
+    for (const id of this.ownedAgentIds) {
+      const record = this.agents.get(id);
+      record?.session?.dispose();
+      if (record) record.session = undefined;
     }
-    this.agents.clear();
-    // Prune any orphaned git worktrees (crash recovery)
+    this.ownedAgentIds.clear();
     try { pruneWorktrees(process.cwd()); } catch { /* ignore */ }
   }
 }

@@ -6,6 +6,8 @@ import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** Extra sections to inject into the system prompt (memory, skills, etc.). */
 export interface PromptExtras {
+  /** Runtime metadata the extension can parse inside nested child sessions. */
+  runtimeMetaBlock?: string;
   /** Persistent memory content to inject (first 200 lines of MEMORY.md + instructions). */
   memoryBlock?: string;
   /** Preloaded skill contents to inject. */
@@ -36,6 +38,9 @@ Platform: ${env.platform}`;
 
   // Build optional extras suffix
   const extraSections: string[] = [];
+  if (extras?.runtimeMetaBlock) {
+    extraSections.push(extras.runtimeMetaBlock);
+  }
   if (extras?.memoryBlock) {
     extraSections.push(extras.memoryBlock);
   }

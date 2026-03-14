@@ -62,11 +62,12 @@ The extension renders a persistent widget above the editor showing all active ag
 
 ```
 ● Agents
-├─ ⠹ Agent  Refactor auth module · 5 tool uses · 33.8k token · 12.3s
-│    ⎿  editing 2 files…
-├─ ⠹ Explore  Find auth files · 3 tool uses · 12.4k token · 4.1s
-│    ⎿  searching…
-└─ 2 queued
+└─ ⠹ Task Orchestrator  Launch two scouts · 12.3s
+   ⎿  waiting for child results…
+   ├─ ⠹ Scout  Scout one sleep cmd · 1 tool use · 10.8s
+   │  ⎿  running command…
+   └─ ⠹ Scout  Scout two sleep cmd · 1 tool use · 9.6s
+      ⎿  running command…
 ```
 
 Individual agent results render Claude Code-style in the conversation:
@@ -361,6 +362,13 @@ src/
   env.ts              # Environment detection (git, platform)
   ui/
     agent-widget.ts       # Persistent widget: spinners, activity, status icons, theming
+    conversation-viewer.ts # Live conversation overlay for viewing agent sessions
+```
+
+## License
+
+MIT — [tintinweb](https://github.com/tintinweb)
+t-widget.ts       # Persistent widget: spinners, activity, status icons, theming
     conversation-viewer.ts # Live conversation overlay for viewing agent sessions
 ```
 

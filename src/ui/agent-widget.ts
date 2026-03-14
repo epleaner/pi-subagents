@@ -7,8 +7,10 @@
 
 import { truncateToWidth } from "@mariozechner/pi-tui";
 import type { AgentManager } from "../agent-manager.js";
-import type { SubagentType } from "../types.js";
+import type { AgentRecord, SubagentType } from "../types.js";
 import { getConfig } from "../agent-types.js";
+import { buildLiveActivity } from "../agent-progress.js";
+import { flattenAgentTree, formatTreeContinuation, formatTreePrefix } from "./agent-tree.js";
 
 // ---- Constants ----
 
@@ -199,73 +201,97 @@ export class AgentWidget {
     }
   }
 
-  /** Render a finished agent line. */
-  private renderFinishedLine(a: { type: SubagentType; status: string; description: string; toolUses: number; startedAt: number; completedAt?: number; error?: string }, theme: Theme): string {
-    const name = getDisplayName(a.type);
-    const modeLabel = getPromptModeLabel(a.type);
-    const duration = formatMs((a.completedAt ?? Date.now()) - a.startedAt);
+  private buildVisibleAgents(allAgents: AgentRecord[]): AgentRecord[] {
+    return allAgents.filter((agent) => {
+      if (agent.status === "running" || agent.status === "queued") return true;
+      return Boolean(agent.completedAt && this.shouldShowFinished(agent.id, agent.status));
+    });
+  }
+
+  private renderHeader(record: AgentRecord, theme: Theme, frame: string): string {
+    const name = getDisplayName(record.type);
+    const modeLabel = getPromptModeLabel(record.type);
+    const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
+    const bg = this.agentActivity.get(record.id);
+    const toolUses = bg?.toolUses ?? record.toolUses;
+    let tokenText = "";
+    if (bg?.session) {
+      try { tokenText = formatTokens(bg.session.getSessionStats().tokens.total); } catch { /* */ }
+    }
+
+    if (record.status === "running") {
+      const parts: string[] = [];
+      if (toolUses > 0) parts.push(`${toolUses} tool use${toolUses === 1 ? "" : "s"}`);
+      if (tokenText) parts.push(tokenText);
+      parts.push(formatMs(Date.now() - record.startedAt));
+      return `${theme.fg("accent", frame)} ${theme.bold(name)}${modeTag}  ${theme.fg("muted", record.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}`;
+    }
+
+    if (record.status === "queued") {
+      return `${theme.fg("muted", "◦")} ${theme.fg("dim", name)}${modeTag}  ${theme.fg("dim", record.description)} ${theme.fg("dim", "· queued")}`;
+    }
 
     let icon: string;
     let statusText: string;
-    if (a.status === "completed") {
+    if (record.status === "completed") {
       icon = theme.fg("success", "✓");
       statusText = "";
-    } else if (a.status === "steered") {
+    } else if (record.status === "steered") {
       icon = theme.fg("warning", "✓");
       statusText = theme.fg("warning", " (turn limit)");
-    } else if (a.status === "stopped") {
+    } else if (record.status === "stopped") {
       icon = theme.fg("dim", "■");
       statusText = theme.fg("dim", " stopped");
-    } else if (a.status === "error") {
+    } else if (record.status === "error") {
       icon = theme.fg("error", "✗");
-      const errMsg = a.error ? `: ${a.error.slice(0, 60)}` : "";
+      const errMsg = record.error ? `: ${record.error.slice(0, 60)}` : "";
       statusText = theme.fg("error", ` error${errMsg}`);
     } else {
-      // aborted
       icon = theme.fg("error", "✗");
       statusText = theme.fg("warning", " aborted");
     }
 
     const parts: string[] = [];
-    if (a.toolUses > 0) parts.push(`${a.toolUses} tool use${a.toolUses === 1 ? "" : "s"}`);
-    parts.push(duration);
+    if (toolUses > 0) parts.push(`${toolUses} tool use${toolUses === 1 ? "" : "s"}`);
+    if (tokenText) parts.push(tokenText);
+    parts.push(formatMs((record.completedAt ?? Date.now()) - record.startedAt));
+    return `${icon} ${theme.fg("dim", name)}${modeTag}  ${theme.fg("dim", record.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
+  }
 
-    const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-    return `${icon} ${theme.fg("dim", name)}${modeTag}  ${theme.fg("dim", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
+  private renderActivityLines(record: AgentRecord, theme: Theme): string[] {
+    if (record.status !== "running") return [];
+    const bg = this.agentActivity.get(record.id);
+    const activity = buildLiveActivity(
+      describeActivity(bg?.activeTools ?? new Map(), bg?.responseText),
+      bg?.session?.messages ?? record.session?.messages ?? [],
+    );
+    return activity.split("\n").filter(Boolean).map((line, index) => `${index === 0 ? "  ⎿  " : "     "}${theme.fg("dim", line)}`);
   }
 
   /** Force an immediate widget update. */
   update() {
     if (!this.uiCtx) return;
     const allAgents = this.manager.listAgents();
-    const running = allAgents.filter(a => a.status === "running");
-    const queued = allAgents.filter(a => a.status === "queued");
-    const finished = allAgents.filter(a =>
-      a.status !== "running" && a.status !== "queued" && a.completedAt
-      && this.shouldShowFinished(a.id, a.status),
-    );
+    const visibleAgents = this.buildVisibleAgents(allAgents);
+    const runningCount = visibleAgents.filter((a) => a.status === "running").length;
+    const queuedCount = visibleAgents.filter((a) => a.status === "queued").length;
+    const hasActive = runningCount > 0 || queuedCount > 0;
 
-    const hasActive = running.length > 0 || queued.length > 0;
-    const hasFinished = finished.length > 0;
-
-    // Nothing to show — clear widget
-    if (!hasActive && !hasFinished) {
+    if (visibleAgents.length === 0) {
       this.uiCtx.setWidget("agents", undefined);
       this.uiCtx.setStatus("subagents", undefined);
       if (this.widgetInterval) { clearInterval(this.widgetInterval); this.widgetInterval = undefined; }
-      // Clean up stale entries
       for (const [id] of this.finishedTurnAge) {
         if (!allAgents.some(a => a.id === id)) this.finishedTurnAge.delete(id);
       }
       return;
     }
 
-    // Status bar
     if (hasActive) {
       const statusParts: string[] = [];
-      if (running.length > 0) statusParts.push(`${running.length} running`);
-      if (queued.length > 0) statusParts.push(`${queued.length} queued`);
-      const total = running.length + queued.length;
+      if (runningCount > 0) statusParts.push(`${runningCount} running`);
+      if (queuedCount > 0) statusParts.push(`${queuedCount} queued`);
+      const total = runningCount + queuedCount;
       this.uiCtx.setStatus("subagents", `${statusParts.join(", ")} agent${total === 1 ? "" : "s"}`);
     } else {
       this.uiCtx.setStatus("subagents", undefined);
@@ -273,119 +299,32 @@ export class AgentWidget {
 
     this.widgetFrame++;
     const frame = SPINNER[this.widgetFrame % SPINNER.length];
+    const flattened = flattenAgentTree(visibleAgents);
 
     this.uiCtx.setWidget("agents", (tui, theme) => {
       const w = tui.terminal.columns;
       const truncate = (line: string) => truncateToWidth(line, w);
       const headingColor = hasActive ? "accent" : "dim";
       const headingIcon = hasActive ? "●" : "○";
-
-      // Build sections separately for overflow-aware assembly.
-      // Each running agent = 2 lines (header + activity), finished = 1 line, queued = 1 line.
-
-      const finishedLines: string[] = [];
-      for (const a of finished) {
-        finishedLines.push(truncate(theme.fg("dim", "├─") + " " + this.renderFinishedLine(a, theme)));
-      }
-
-      const runningLines: string[][] = []; // each entry is [header, activity]
-      for (const a of running) {
-        const name = getDisplayName(a.type);
-        const modeLabel = getPromptModeLabel(a.type);
-        const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-        const elapsed = formatMs(Date.now() - a.startedAt);
-
-        const bg = this.agentActivity.get(a.id);
-        const toolUses = bg?.toolUses ?? a.toolUses;
-        let tokenText = "";
-        if (bg?.session) {
-          try { tokenText = formatTokens(bg.session.getSessionStats().tokens.total); } catch { /* */ }
-        }
-
-        const parts: string[] = [];
-        if (toolUses > 0) parts.push(`${toolUses} tool use${toolUses === 1 ? "" : "s"}`);
-        if (tokenText) parts.push(tokenText);
-        parts.push(elapsed);
-        const statsText = parts.join(" · ");
-
-        const activity = bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
-
-        runningLines.push([
-          truncate(theme.fg("dim", "├─") + ` ${theme.fg("accent", frame)} ${theme.bold(name)}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", statsText)}`),
-          truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)),
-        ]);
-      }
-
-      const queuedLine = queued.length > 0
-        ? truncate(theme.fg("dim", "├─") + ` ${theme.fg("muted", "◦")} ${theme.fg("dim", `${queued.length} queued`)}`)
-        : undefined;
-
-      // Assemble with overflow cap (heading + overflow indicator = 2 reserved lines).
-      const maxBody = MAX_WIDGET_LINES - 1; // heading takes 1 line
-      const totalBody = finishedLines.length + runningLines.length * 2 + (queuedLine ? 1 : 0);
-
       const lines: string[] = [truncate(theme.fg(headingColor, headingIcon) + " " + theme.fg(headingColor, "Agents"))];
+      const bodyLines: string[] = [];
 
-      if (totalBody <= maxBody) {
-        // Everything fits — add all lines and fix up connectors for the last item.
-        lines.push(...finishedLines);
-        for (const pair of runningLines) lines.push(...pair);
-        if (queuedLine) lines.push(queuedLine);
-
-        // Fix last connector: swap ├─ → └─ and │ → space for activity lines.
-        if (lines.length > 1) {
-          const last = lines.length - 1;
-          lines[last] = lines[last].replace("├─", "└─");
-          // If last item is a running agent activity line, fix indent of that line
-          // and fix the header line above it.
-          if (runningLines.length > 0 && !queuedLine) {
-            // The last two lines are the last running agent's header + activity.
-            if (last >= 2) {
-              lines[last - 1] = lines[last - 1].replace("├─", "└─");
-              lines[last] = lines[last].replace("│  ", "   ");
-            }
-          }
+      for (const node of flattened) {
+        const prefix = formatTreePrefix(node);
+        bodyLines.push(truncate(theme.fg("dim", prefix) + " " + this.renderHeader(node.record, theme, frame)));
+        const continuation = formatTreeContinuation(node);
+        for (const activityLine of this.renderActivityLines(node.record, theme)) {
+          bodyLines.push(truncate(theme.fg("dim", continuation) + activityLine));
         }
+      }
+
+      const maxBody = MAX_WIDGET_LINES - 1;
+      if (bodyLines.length <= maxBody) {
+        lines.push(...bodyLines);
       } else {
-        // Overflow — prioritize: running > queued > finished.
-        // Reserve 1 line for overflow indicator.
-        let budget = maxBody - 1;
-        let hiddenRunning = 0;
-        let hiddenFinished = 0;
-
-        // 1. Running agents (2 lines each)
-        for (const pair of runningLines) {
-          if (budget >= 2) {
-            lines.push(...pair);
-            budget -= 2;
-          } else {
-            hiddenRunning++;
-          }
-        }
-
-        // 2. Queued line
-        if (queuedLine && budget >= 1) {
-          lines.push(queuedLine);
-          budget--;
-        }
-
-        // 3. Finished agents
-        for (const fl of finishedLines) {
-          if (budget >= 1) {
-            lines.push(fl);
-            budget--;
-          } else {
-            hiddenFinished++;
-          }
-        }
-
-        // Overflow summary
-        const overflowParts: string[] = [];
-        if (hiddenRunning > 0) overflowParts.push(`${hiddenRunning} running`);
-        if (hiddenFinished > 0) overflowParts.push(`${hiddenFinished} finished`);
-        const overflowText = overflowParts.join(", ");
-        lines.push(truncate(theme.fg("dim", "└─") + ` ${theme.fg("dim", `+${hiddenRunning + hiddenFinished} more (${overflowText})`)}`)
-        );
+        lines.push(...bodyLines.slice(0, maxBody - 1));
+        const hidden = bodyLines.length - (maxBody - 1);
+        lines.push(truncate(theme.fg("dim", "└─") + ` ${theme.fg("dim", `+${hidden} more`)}`));
       }
 
       return { render: () => lines, invalidate: () => {} };

@@ -291,6 +291,26 @@ describe("buildAgentPrompt", () => {
     expect(prompt).toContain("Preloaded Skill: skill1");
   });
 
+  it("injects runtime metadata blocks", () => {
+    const config: AgentConfig = {
+      name: "runtime-meta",
+      description: "Runtime Meta",
+      builtinToolNames: [],
+      extensions: true,
+      skills: true,
+      systemPrompt: "Plain agent.",
+      promptMode: "replace",
+      inheritContext: false,
+      runInBackground: false,
+      isolated: false,
+    };
+    const prompt = buildAgentPrompt(config, "/workspace", env, undefined, {
+      runtimeMetaBlock: "<pi_subagent_runtime>\nagentId: child-123\n</pi_subagent_runtime>",
+    });
+    expect(prompt).toContain("<pi_subagent_runtime>");
+    expect(prompt).toContain("child-123");
+  });
+
   it("no extras means no extra sections", () => {
     const config: AgentConfig = {
       name: "plain",

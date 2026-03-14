@@ -60,6 +60,7 @@ export interface AgentRecord {
   id: string;
   type: SubagentType;
   description: string;
+  parentAgentId?: string;
   status: "queued" | "running" | "completed" | "steered" | "aborted" | "stopped" | "error";
   result?: string;
   error?: string;

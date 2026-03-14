@@ -24,6 +24,8 @@ import { getAvailableTypes, getAllTypes, getDefaultAgentNames, getUserAgentNames
 import { loadCustomAgents } from "./custom-agents.js";
 import { resolveModel, type ModelRegistry } from "./model-resolver.js";
 import { buildLiveActivity, buildNestedAgentReport, waitForAgentCompletion } from "./agent-progress.js";
+import { extractRuntimeMeta } from "./runtime-meta.js";
+import { getSharedAgentActivity } from "./shared-state.js";
 import {
   AgentWidget,
   SPINNER,
@@ -133,7 +135,7 @@ export default function (pi: ExtensionAPI) {
   reloadCustomAgents();
 
   // ---- Agent activity tracking + widget ----
-  const agentActivity = new Map<string, AgentActivity>();
+  const agentActivity = getSharedAgentActivity();
 
   // ---- Individual nudge helper (async join mode) ----
   function sendIndividualNudge(record: AgentRecord) {
@@ -573,6 +575,7 @@ Guidelines:
       const fellBack = resolved === undefined;
 
       const displayName = getDisplayName(subagentType);
+      const { agentId: parentAgentId } = extractRuntimeMeta(ctx.getSystemPrompt());
 
       // Get agent config (if any)
       const customConfig = getAgentConfig(subagentType);
@@ -645,6 +648,7 @@ Guidelines:
 
         const id = manager.spawn(pi, ctx, subagentType, params.prompt, {
           description: params.description,
+          parentAgentId,
           model,
           maxTurns: params.max_turns,
           isolated,
@@ -748,6 +752,7 @@ Guidelines:
 
       const record = await manager.spawnAndWait(pi, ctx, subagentType, params.prompt, {
         description: params.description,
+        parentAgentId,
         model,
         maxTurns: params.max_turns,
         isolated,
